@@ -48,14 +48,14 @@ test("Info.plist: Hebrew, encryption exempt, background modes, purpose strings",
   assert.match(plistKey(plist, "CFBundleDevelopmentRegion"), /<string>he<\/string>/);
   assert.match(plistKey(plist, "ITSAppUsesNonExemptEncryption"), /<false\/>/);
   const modes = plistKey(plist, "UIBackgroundModes");
-  assert.match(modes, /<string>location<\/string>/); assert.match(modes, /<string>remote-notification<\/string>/);
+  assert.equal(modes.replace(/\s+/g, ""), "<array><string>location</string></array>", "location only (M3: no silent-push mode)");
   assert.equal(plistKey(plist, "NSLocationAlwaysAndWhenInUseUsageDescription"), null, "never Always");
   const he = read(APP + "he.lproj/InfoPlist.strings");
   for (const k of ["NSLocationWhenInUseUsageDescription", "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSMotionUsageDescription", "NSPhotoLibraryAddUsageDescription"]) {
     assert.ok(plistKey(plist, k), `${k} in Info.plist`);
     assert.match(he, new RegExp(`"${k}" = "[^"]*[\\u0590-\\u05FF][^"]*";`), `${k} in Hebrew`);
   }
-  assert.match(he, /"NSLocationWhenInUseUsageDescription" = "המיקום משמש לניווט, למצב רכיבה ולשליחת מיקום במצב חירום\.";/);
+  assert.match(he, /"NSLocationWhenInUseUsageDescription" = "[^"]*רק במצב רכיבה[^"]*כשהמסך נעול[^"]*";/, "M3: says the locked-screen use is ride mode only");
 });
 
 test("Xcode project: bundle ID, team, iPhone only, iOS 16, entitlements, Hebrew region, our Swift files", () => {
@@ -71,20 +71,62 @@ test("Xcode project: bundle ID, team, iPhone only, iOS 16, entitlements, Hebrew 
     assert.ok(p.split(f).length - 1 >= 2, `${f} is a build file and in its phase`);
   const ent = read(APP + "App.entitlements");
   assert.match(ent, /<string>applinks:blueronin\.app<\/string>/); assert.match(ent, /<key>aps-environment<\/key>/);
-  assert.match(read(APP + "SceneDelegate.swift"), /BRNBridgeViewController\(\)/);
+  // L10: one bridge view controller, made in code by the scene delegate; no storyboard makes a second one
+  assert.match(read(APP + "SceneDelegate.swift"), /window\?\.rootViewController = BRNBridgeViewController\(\)/);
+  const plist = read(APP + "Info.plist");
+  assert.equal(plistKey(plist, "UISceneStoryboardFile"), null); assert.equal(plistKey(plist, "UIMainStoryboardFile"), null);
+  assert.doesNotMatch(p, /Main\.storyboard/); assert.ok(!existsSync(join(DIR, APP, "Base.lproj/Main.storyboard")));
+  assert.match(plistKey(plist, "UILaunchStoryboardName"), /LaunchScreen/, "the launch screen is not a view controller of the app");
   assert.match(read(APP + "PrivacyInfo.xcprivacy"), /<key>NSPrivacyTracking<\/key>\s*<false\/>/);
 });
 
-test("Swift: the plugin's JS name and methods are the ones site/native.js calls; permissions only for our origin", () => {
+test("Swift: the plugin's JS name and methods are the ones site/native.js calls", () => {
   const sw = read(APP + "BRNNativePlugin.swift");
   assert.match(sw, /jsName = "BRNNative"/);
-  for (const m of ["getCurrentPosition", "watchPosition", "clearWatch", "setRide", "locationState", "openSettings"]) assert.match(sw, new RegExp(`name: "${m}"`), m);
+  for (const m of ["getCurrentPosition", "watchPosition", "clearWatch", "setRide", "reset", "locationState", "openSettings"]) assert.match(sw, new RegExp(`name: "${m}"`), m);
   assert.match(sw, /name: "watchPosition", returnType: CAPPluginReturnCallback/);
   assert.doesNotMatch(sw, /requestAlwaysAuthorization/, "When In Use only");
-  assert.match(sw, /allowsBackgroundLocationUpdates = on/);
-  const vc = read(APP + "BRNBridgeViewController.swift");
+});
+
+test("H1: background location ends with ride mode: reset, heartbeat, new document, dead web process", () => {
+  const sw = read(APP + "BRNNativePlugin.swift"), vc = read(APP + "BRNBridgeViewController.swift");
+  const fn = (src, sig) => { const i = src.indexOf(sig); assert.ok(i >= 0, sig); return src.slice(i, src.indexOf("\n    }\n", i)); };
+  const apply = fn(sw, "private func applyRide(_ on: Bool)");
+  assert.match(apply, /allowsBackgroundLocationUpdates = on/); assert.match(apply, /showsBackgroundLocationIndicator = on/);
+  assert.equal((sw.match(/allowsBackgroundLocationUpdates = /g) || []).length, 1, "set in one place only");
+  const reset = fn(sw, "func resetAll()");
+  assert.match(reset, /applyRide\(false\)/); assert.match(reset, /pending\.removeAll\(\)/); assert.match(reset, /watches\.removeAll\(\)/); assert.match(reset, /releaseCall/); assert.match(reset, /stop\(\)/);
+  assert.match(sw, /static let rideHeartbeatLimit: TimeInterval = 5 \* 60/);
+  assert.match(fn(sw, "private func checkBeat()"), /riding && Date\(\)\.timeIntervalSince\(lastBeat\) > BRNNativePlugin\.rideHeartbeatLimit \{ applyRide\(false\) \}/);
+  assert.match(fn(sw, "@objc func setRide("), /if on \{ self\.lastBeat = Date\(\) \}/);
+  assert.match(fn(vc, "didStartProvisionalNavigation navigation: WKNavigation!) {"), /plugin\?\.resetAll\(\)/);
+  assert.match(fn(vc, "func webViewWebContentProcessDidTerminate("), /plugin\?\.resetAll\(\)/);
+  assert.match(vc, /webView\.navigationDelegate = proxy/);
+});
+
+test("L1 and L2: exact origin for navigation; camera and microphone only on the app's page", () => {
+  const sw = read(APP + "BRNNativePlugin.swift"), vc = read(APP + "BRNBridgeViewController.swift");
+  assert.match(vc, /c\.scheme\?\.lowercased\(\) == "https" && c\.host\?\.lowercased\(\) == host\s*&& c\.user == nil && c\.password == nil && \(c\.port == nil \|\| c\.port == 443\)/);
+  assert.doesNotMatch(vc + sw, /hasPrefix|starts\(with/, "no prefix comparison of origins");
+  assert.match(sw, /override public func shouldOverrideLoad\(_ navigationAction: WKNavigationAction\) -> NSNumber\?/);
+  assert.match(sw, /if BRNOrigin\.isOurs\(url\) \|\| BRNOrigin\.isLocal\(url\) \|\| url\.absoluteString == "about:blank" \{ return nil \}/);
+  assert.match(sw, /return true\n    \}/, "anything else is cancelled here");
   assert.match(vc, /origin\.protocol == "https" && origin\.host == host/);
-  assert.equal((vc.match(/BRNOrigin\.isOurs\(origin\) && frame\.isMainFrame \? \.grant : \.prompt/g) || []).length, 2);
+  assert.match(vc, /requestMediaCapturePermissionFor[\s\S]*?decisionHandler\(BRNOrigin\.isOurs\(origin\) && BRNOrigin\.isAppPage\(frame\) \? \.grant : \.prompt\)/);
+  assert.match(vc, /static func isAppPage[\s\S]*?frame\.isMainFrame[\s\S]*?path == "\/" \|\| path\.isEmpty/);
+  assert.match(vc, /requestDeviceOrientationAndMotionPermissionFor[\s\S]*?BRNOrigin\.isOurs\(origin\) && frame\.isMainFrame \? \.grant : \.prompt/);
+  // the look-alikes the rule is for: their host is never blueronin.app (WHATWG URL here; Foundation's URLComponents
+  // splits user info and host the same way)
+  for (const u of ["https://blueronin.app.evil.example/", "https://blueronin.app@evil.example/", "https://evil.example/?u=https://blueronin.app", "https://blueronin.app:8443/"]) {
+    const x = new URL(u); assert.ok(!(x.protocol === "https:" && x.hostname === "blueronin.app" && !x.username && !x.password && !x.port), u);
+  }
+});
+
+test("L8: the Capacitor CLI uses tar 8 or later", () => {
+  const pkg = JSON.parse(read("package.json"));
+  assert.match(pkg.overrides && pkg.overrides.tar || "", /^\^?8\./);
+  const lock = JSON.parse(read("package-lock.json")), t = lock.packages["node_modules/tar"];
+  assert.ok(t && +t.version.split(".")[0] >= 8, "lock has tar " + (t && t.version));
 });
 
 test("App Store icon: 1024x1024 PNG without alpha; launch image is ours, not Capacitor's", () => {

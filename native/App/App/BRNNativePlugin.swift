@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import CoreLocation
+import WebKit
 import Capacitor
 
 /// "BRNNative": what the web app (site/native.js) needs from the phone and the web view cannot give.
@@ -17,11 +18,19 @@ import Capacitor
 ///   getCurrentPosition({ enableHighAccuracy }) -> Position           (the next fix; timeouts are kept in JS)
 ///   watchPosition({ enableHighAccuracy }, cb) -> callbackId          (cb(Position) or cb(null, { code, message }))
 ///   clearWatch({ id })
-///   setRide({ on })
+///   setRide({ on })                                                 (renewed every 60 s by the page while riding)
+///   reset()                                                         (no ride, no watches: the page calls it at start)
 ///   openSettings()                                                  (this app's page in Settings)
 /// Position = { timestamp, coords: { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } },
 /// with null for what the phone does not know (speed and heading < 0, vertical accuracy < 0).
 /// Error codes follow the web: 1 permission denied, 2 position unavailable.
+///
+/// Background location can never outlive ride mode (security review 2026-12-05, H1):
+/// - the page calls reset() at every start, so a ride left on by a page that went away ends;
+/// - the view controller calls resetAll() when the main frame starts loading another document and when the web
+///   content process dies (BRNBridgeViewController);
+/// - heartbeat: while riding, the page renews setRide({on:true}) every 60 s; after rideHeartbeatLimit (5 min) without
+///   one, ride mode ends here by itself (background updates off).
 ///
 /// Fall detection stays in the web app (devicemotion) in 1.0: see ios/README.md "Fall detection".
 @objc(BRNNativePlugin)
@@ -35,6 +44,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         CAPPluginMethod(name: "watchPosition", returnType: CAPPluginReturnCallback),
         CAPPluginMethod(name: "clearWatch", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setRide", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reset", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise)
     ]
 
@@ -44,6 +54,9 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     private var pending: [(call: CAPPluginCall, high: Bool)] = []
     private var riding = false
     private var updating = false
+    private var lastBeat = Date.distantPast
+    private var beatTimer: Timer?
+    static let rideHeartbeatLimit: TimeInterval = 5 * 60
 
     // MARK: - JS methods
 
@@ -91,15 +104,67 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     @objc func setRide(_ call: CAPPluginCall) {
         let on = call.getBool("on", false)
         DispatchQueue.main.async {
-            self.riding = on
-            let m = self.ensureManager()
-            // Background updates need UIBackgroundModes "location" (Info.plist) and a fix started in the foreground.
-            m.allowsBackgroundLocationUpdates = on
-            m.showsBackgroundLocationIndicator = on
-            m.pausesLocationUpdatesAutomatically = !on
-            self.refresh()
+            if on { self.lastBeat = Date() }
+            self.applyRide(on)
             call.resolve(["on": on])
         }
+    }
+
+    @objc func reset(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.resetAll()
+            call.resolve()
+        }
+    }
+
+    /// No ride, no background updates, no pending request, no watch. Main thread.
+    func resetAll() {
+        applyRide(false)
+        let err: [String: Any] = ["code": 2, "message": "reset"]
+        for p in pending { p.call.reject("reset", "2", nil, err) }
+        pending.removeAll()
+        for w in watches.values { bridge?.releaseCall(w.call) }
+        watches.removeAll()
+        stop()
+    }
+
+    /// Ride mode on or off: background updates only while on, and the heartbeat watch with it. Main thread.
+    private func applyRide(_ on: Bool) {
+        riding = on
+        let m = ensureManager()
+        // Background updates need UIBackgroundModes "location" (Info.plist) and a fix started in the foreground.
+        m.allowsBackgroundLocationUpdates = on
+        m.showsBackgroundLocationIndicator = on
+        m.pausesLocationUpdatesAutomatically = !on
+        beatTimer?.invalidate()
+        beatTimer = nil
+        if on {
+            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.checkBeat() }
+            RunLoop.main.add(t, forMode: .common)
+            beatTimer = t
+        }
+        refresh()
+    }
+
+    /// The page stopped renewing ride mode (closed, crashed, frozen): end it here.
+    private func checkBeat() {
+        if riding && Date().timeIntervalSince(lastBeat) > BRNNativePlugin.rideHeartbeatLimit { applyRide(false) }
+    }
+
+    // MARK: - Navigation (L1)
+
+    /// Capacitor asks plugins first about every navigation. A main-frame navigation stays in the app only for exactly
+    /// https://blueronin.app or the shell's own bundled pages; anything else (including look-alikes such as
+    /// https://blueronin.app.evil.example or https://blueronin.app@evil.example, which Capacitor's prefix check would
+    /// let in) opens outside the app, like Capacitor does for every other external link. nil = Capacitor decides.
+    override public func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
+        let mainFrame = navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == true
+        guard mainFrame, let url = navigationAction.request.url else { return nil }
+        if BRNOrigin.isOurs(url) || BRNOrigin.isLocal(url) || url.absoluteString == "about:blank" { return nil }
+        DispatchQueue.main.async {
+            if UIApplication.shared.applicationState == .active { UIApplication.shared.open(url) }
+        }
+        return true
     }
 
     @objc func openSettings(_ call: CAPPluginCall) {

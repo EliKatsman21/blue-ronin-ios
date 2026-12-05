@@ -15,5 +15,10 @@
   "devDependencies": {
     "@capacitor/cli": "8.6.3"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  },
+  "overrides": {
+    "tar": "^8.0.2"
+  }
 }

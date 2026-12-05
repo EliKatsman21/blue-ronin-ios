@@ -1,6 +1,6 @@
 /* Hebrew purpose strings: what iOS shows when it asks for each permission (once per app). */
 "CFBundleDisplayName" = "Blue Ronin";
-"NSLocationWhenInUseUsageDescription" = "המיקום משמש לניווט, למצב רכיבה ולשליחת מיקום במצב חירום.";
+"NSLocationWhenInUseUsageDescription" = "המיקום משמש לניווט ולשליחת מיקום במצב חירום. רק במצב רכיבה הוא ממשיך לפעול גם כשהמסך נעול.";
 "NSCameraUsageDescription" = "המצלמה משמשת לצילום תמונות מהדרך ולדיווח על מפגע.";
 "NSMicrophoneUsageDescription" = "המיקרופון משמש להקלטות קוליות מהדרך ולדיווח קולי.";
 "NSMotionUsageDescription" = "חיישני התנועה משמשים לזיהוי נפילה במצב רכיבה.";
