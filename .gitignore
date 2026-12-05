@@ -1,0 +1,10 @@
+node_modules/
+*.ipa
+*.dSYM.zip
+build/
+.DS_Store
+# App Store Connect / APNs keys never live here (Codemagic holds the signing key; Netlify holds the APNs key)
+*.p8
+*.p12
+*.mobileprovision
+*.cer

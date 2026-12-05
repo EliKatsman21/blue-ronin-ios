@@ -1,0 +1,70 @@
+# Codemagic: build the Blue Ronin iPhone shell and upload it to TestFlight (internal testing only).
+# This file sits at the root of the shell's own repo (the main repo's ios/ folder is copied there whole). Codemagic
+# reads codemagic.yaml only from a repo's root, so in the main repo it is inert.
+# No secret is in this file. Signing and the upload use the App Store Connect API key that Eli adds in Codemagic
+# (Team settings -> Integrations -> Developer Portal) under the name below. Every value to set is in README.md.
+workflows:
+  ios-testflight:
+    name: iOS TestFlight (internal)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: BRN ASC key # the integration's NAME in Codemagic (README.md, "Codemagic setup")
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: app.blueronin.navigator
+      vars:
+        BUNDLE_ID: app.blueronin.navigator
+        # The app's Apple ID: App Store Connect -> the app -> App Information -> "Apple ID" (a number). Not a secret.
+        APP_STORE_APPLE_ID: "6843331624"
+        XCODE_PROJECT: native/App/App.xcodeproj
+        XCODE_SCHEME: App
+      node: 22
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+      cancel_previous_builds: true
+    when:
+      changeset:
+        excludes:
+          - "**/*.md"
+    scripts:
+      - name: Check the Apple ID is set
+        script: |
+          if [ "$APP_STORE_APPLE_ID" = "0000000000" ]; then
+            echo "Set APP_STORE_APPLE_ID in codemagic.yaml to the app's Apple ID from App Store Connect (see README.md)."; exit 1
+          fi
+      - name: Install the shell's packages
+        script: npm ci --no-audit --no-fund
+      - name: Capacitor sync (config, bundled pages, Swift packages)
+        script: npx cap sync ios
+      - name: Signing (the certificate and App Store profile Codemagic holds for the bundle ID, from ios_signing)
+        script: xcode-project use-profiles
+      - name: Build number = latest TestFlight build + 1
+        script: |
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
+          case "$LATEST" in ''|*[!0-9]*) LATEST=0 ;; esac
+          NEXT=$((LATEST + 1))
+          echo "Build number $NEXT"
+          sed -i '' -E "s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = $NEXT;/g" "$XCODE_PROJECT/project.pbxproj"
+      - name: Build the IPA
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload only. The build reaches the internal testers (Eli's own Apple account) once Apple has processed it.
+        # Nothing is submitted to Beta App Review or to external testers, and nothing to the App Store.
+        submit_to_testflight: false
+        submit_to_app_store: false

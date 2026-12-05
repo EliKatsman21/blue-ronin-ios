@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- No tracking: no data is linked to third parties for advertising, no App Tracking Transparency prompt. -->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<!-- Data the app collects is declared in App Store Connect's privacy label (media/store/ios-app-store-plan.md,
+	     section 7), decided with legal-counsel. -->
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<!-- Required-reason APIs: none. Checked 2026-12-05: neither this app's Swift code nor Capacitor 8.6.3, @capacitor/app
+	     or @capacitor/push-notifications call UserDefaults, file timestamps, system boot time or disk space APIs.
+	     Add an entry here if native code ever does (https://developer.apple.com/documentation/bundleresources/privacy-manifest-files). -->
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array/>
+</dict>
+</plist>

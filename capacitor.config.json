@@ -1,0 +1,23 @@
+{
+  "appId": "app.blueronin.navigator",
+  "appName": "Blue Ronin",
+  "webDir": "www",
+  "backgroundColor": "#0A111E",
+  "server": {
+    "url": "https://blueronin.app",
+    "errorPath": "offline.html"
+  },
+  "ios": {
+    "path": "native",
+    "scheme": "App",
+    "limitsNavigationsToAppBoundDomains": true,
+    "contentInset": "never",
+    "appendUserAgent": "BlueRoninIOS/1",
+    "backgroundColor": "#0A111E",
+    "allowsLinkPreview": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "PushNotifications": { "presentationOptions": ["badge", "sound", "banner", "list"] }
+  }
+}

@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CAPACITOR_DEBUG</key>
+	<string>$(CAPACITOR_DEBUG)</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>he</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>he</string>
+	</array>
+	<key>CFBundleDisplayName</key>
+	<string>Blue Ronin</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
+	<!-- The web view may only navigate to these (with limitsNavigationsToAppBoundDomains in capacitor.config.json).
+	     App-Bound Domains are also what lets the site's service worker run (offline start after the first one).
+	     "localhost" is the shell's own bundled pages (the offline screen); Capacitor's docs require it. -->
+	<key>WKAppBoundDomains</key>
+	<array>
+		<string>blueronin.app</string>
+		<string>localhost</string>
+	</array>
+
+	<!-- English fallbacks; the Hebrew texts riders see are in he.lproj/InfoPlist.strings. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Location is used for navigation, ride mode and sending your position in an emergency.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The camera is used for photos from the road and hazard reports.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The microphone is used for voice notes from the road and voice reports.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Motion sensors are used for fall detection in ride mode.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>To save photos and ride summaries to your photo library.</string>
+
+	<!-- location: the ride keeps its position with the screen locked, only while ride mode is on (BRNNativePlugin
+	     setRide). remote-notification: APNs (the weekend brief, group and safety messages). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>remote-notification</string>
+	</array>
+
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+					<key>UISceneStoryboardFile</key>
+					<string>Main</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
+	<key>UIMainStoryboardFile</key>
+	<string>Main</string>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+		<string>location-services</string>
+		<string>gps</string>
+	</array>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleLightContent</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<true/>
+</dict>
+</plist>

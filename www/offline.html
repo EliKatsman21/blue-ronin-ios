@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Blue Ronin</title>
+<!-- The shell's own page, bundled in the app (capacitor.config.json server.errorPath). Shown when https://blueronin.app
+     cannot load: the first start without a connection (later starts are served by the site's service worker). No
+     network asset: everything is inline. "לנסות שוב" and coming back online load the site again. -->
+<style>
+  :root { --bg:#0A111E; --surface:#111A2B; --ink:#E6ECF4; --muted:#8C9DB3; --line:#23324B; --accent:#5C8DFF; --accent-ink:#06101F; --sun:#FFA24A; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, "SF Hebrew", "Arial Hebrew", system-ui, sans-serif; line-height: 1.5;
+    -webkit-text-size-adjust: 100%; }
+  body { min-height: 100vh; display: grid; place-items: center;
+    padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); }
+  main { width: 100%; max-width: 26rem; min-width: 0; overflow-wrap: anywhere; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  svg { width: 112px; height: auto; flex: none; }
+  h1 { margin: 4px 0 0; font-size: 1.5rem; font-weight: 800; }
+  p { margin: 0; color: var(--muted); font-size: 1rem; }
+  button { margin-top: 8px; min-height: 48px; min-width: min(12rem, 100%); max-width: 100%; padding: 10px 22px; border: 0; border-radius: 12px;
+    background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 800; font-size: 1.0625rem; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--sun); outline-offset: 3px; }
+  button[aria-busy="true"] { opacity: .7; }
+  .sos { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: .9375rem; }
+  .sos a { color: var(--sun); font-weight: 800; text-decoration: none; }
+  @media (orientation: landscape) and (max-height: 480px) { svg { width: 72px; } main { gap: 8px; } h1 { font-size: 1.25rem; } }
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="40 100 440 300" aria-hidden="true" focusable="false">
+    <circle cx="317" cy="184" r="66" fill="#FFA24A"/>
+    <path d="M58 331 C95 345 108 382 142 380 C188 377 238 262 300 262 C352 262 396 346 452 362" fill="none" stroke="#0A111E" stroke-width="56"/>
+    <path d="M58 331 C95 345 108 382 142 380 C188 377 238 262 300 262 C352 262 396 346 452 362" fill="none" stroke="#5C8DFF" stroke-width="38"/>
+  </svg>
+  <h1>אין חיבור לאינטרנט</h1>
+  <p id="why">בפתיחה הראשונה Blue Ronin צריך חיבור כדי לטעון את האפליקציה. אחרי זה הניווט, המסלולים והמפות שהורדתם עובדים גם בלי קליטה.</p>
+  <button type="button" id="retry">לנסות שוב</button>
+  <p id="state" role="status" aria-live="polite"></p>
+  <div class="sos">במצב חירום: <a href="tel:101">מד״א 101</a> · <a href="tel:100">משטרה 100</a></div>
+</main>
+<script>
+  (function () {
+    var HOME = "https://blueronin.app/", btn = document.getElementById("retry"), state = document.getElementById("state"), busy = false;
+    function go() {
+      if (busy) return; busy = true; btn.setAttribute("aria-busy", "true"); state.textContent = "מתחברים…";
+      /* the shell loads the site again; if it still cannot, it returns here (errorPath) */
+      setTimeout(function () { location.replace(HOME); }, 150);
+      setTimeout(function () { busy = false; btn.removeAttribute("aria-busy"); state.textContent = "עדיין אין חיבור. ננסה שוב כשהקליטה תחזור."; }, 8000);
+    }
+    btn.addEventListener("click", go);
+    addEventListener("online", go);
+  })();
+</script>
+</body>
+</html>
