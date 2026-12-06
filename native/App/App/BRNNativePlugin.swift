@@ -81,6 +81,8 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         "application/json": "json", "image/jpeg": "jpg", "image/png": "png",
         "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/webm": "webm", "audio/ogg": "ogg"
     ]
+    /// N-6: with no MIME type at all, these extensions (recordings) are still accepted
+    static let shareAudioExts: Set<String> = ["m4a", "ogg", "webm"]
 
     override public func load() {
         BRNNativePlugin.removeShareFolders()
@@ -134,7 +136,8 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         let on = call.getBool("on", false)
         DispatchQueue.main.async {
             if !on { self.rideCapped = false }
-            if on && self.rideCapped { call.resolve(["on": false]); return } // a page that renews forever cannot undo the backstop
+            // a page that renews forever cannot undo the backstop; it hears why (N-5: site/native.js tells app.js)
+            if on && self.rideCapped { call.resolve(["on": false, "capped": true]); return }
             if on { self.lastBeat = Date() }
             self.applyRide(on)
             call.resolve(["on": on])
@@ -183,7 +186,12 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     /// The page stopped renewing ride mode (closed, crashed, frozen): end it here. Only while the app is on screen
     /// (N1): in the background or locked, iOS may hold the page's timers, and that is not a dead page.
     private func checkBeat() {
-        if riding && Date().timeIntervalSince(rideStart) > BRNNativePlugin.rideMaxLength { rideCapped = true; applyRide(false); return }
+        if riding && Date().timeIntervalSince(rideStart) > BRNNativePlugin.rideMaxLength {
+            rideCapped = true
+            applyRide(false)
+            notifyListeners("rideEnded", data: ["reason": "max"]) // N-5: the page shows the rider that ride mode ended
+            return
+        }
         guard UIApplication.shared.applicationState == .active else { return }
         if riding && Date().timeIntervalSince(lastBeat) > BRNNativePlugin.rideHeartbeatLimit { applyRide(false) }
     }
@@ -266,7 +274,10 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         }
         let mime = (call.getString("mime") ?? "").split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
         let name = BRNNativePlugin.safeFileName(call.getString("name") ?? "")
-        guard let ext = BRNNativePlugin.shareTypes[mime], (name as NSString).pathExtension.lowercased() == ext else {
+        let nameExt = (name as NSString).pathExtension.lowercased()
+        // N-6: a recording whose blob has no type (some WebKit versions) is judged by its extension, audio only
+        let fallback = mime.isEmpty && BRNNativePlugin.shareAudioExts.contains(nameExt) ? nameExt : nil
+        guard let ext = fallback ?? BRNNativePlugin.shareTypes[mime], nameExt == ext else {
             call.reject("type not allowed"); return
         }
         let text = String((call.getString("text") ?? "").prefix(1000))

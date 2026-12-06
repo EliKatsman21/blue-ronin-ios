@@ -176,7 +176,11 @@ test("shareFile: a safe name in a fresh temporary folder, bounded size, the fold
   const i = sw.indexOf("@objc func shareFile("), share = sw.slice(i, sw.indexOf("static func safeFileName", i));
   assert.match(share, /b64\.utf8\.count <= BRNNativePlugin\.shareMaxBase64/);
   assert.match(sw, /static let shareMaxBase64 = 20 \* 1024 \* 1024/, "about 15 MB of file");
-  assert.match(share, /guard let ext = BRNNativePlugin\.shareTypes\[mime\], \(name as NSString\)\.pathExtension\.lowercased\(\) == ext else \{\s*call\.reject/);
+  assert.match(share, /let nameExt = \(name as NSString\)\.pathExtension\.lowercased\(\)/);
+  assert.match(share, /guard let ext = fallback \?\? BRNNativePlugin\.shareTypes\[mime\], nameExt == ext else \{\s*call\.reject/);
+  // N-6: no MIME type at all: a recording by its extension, audio only
+  assert.match(share, /let fallback = mime\.isEmpty && BRNNativePlugin\.shareAudioExts\.contains\(nameExt\) \? nameExt : nil/);
+  assert.match(sw, /static let shareAudioExts: Set<String> = \["m4a", "ogg", "webm"\]/);
   const types = sw.slice(sw.indexOf("static let shareTypes"), sw.indexOf("\n    ]", sw.indexOf("static let shareTypes")));
   assert.deepEqual([...types.matchAll(/"([a-z0-9/-]+)": "([a-z0-9]+)"/g)].map(m => m[2]).sort(), ["jpg", "json", "m4a", "m4a", "ogg", "png", "webm"]);
   assert.match(share, /options: \[\.atomic, \.completeFileProtection\]/);
@@ -206,8 +210,8 @@ test("a 12-hour backstop on ride mode, counted from when the ride started, on sc
   assert.match(sw, /if on && !riding \{ rideStart = Date\(\) \}/, "a renewal does not move the start");
   const beat = sw.slice(sw.indexOf("private func checkBeat()"));
   assert.ok(beat.indexOf("rideMaxLength") < beat.indexOf("applicationState == .active"), "the backstop also runs in the background");
-  assert.match(beat, /rideMaxLength \{ rideCapped = true; applyRide\(false\); return \}/);
-  assert.match(sw, /if on && self\.rideCapped \{ call\.resolve\(\["on": false\]\); return \}/, "renewals cannot undo it");
+  assert.match(beat, /rideMaxLength \{\s*rideCapped = true\s*applyRide\(false\)\s*notifyListeners\("rideEnded", data: \["reason": "max"\]\)/, "N-5: the page is told");
+  assert.match(sw, /if on && self\.rideCapped \{ call\.resolve\(\["on": false, "capped": true\]\); return \}/, "renewals cannot undo it, and hear why");
   assert.match(sw, /if !on \{ self\.rideCapped = false \}/); assert.match(sw, /func resetAll\(\) \{\s*rideCapped = false/, "a new ride after a stop or a reset works");
 });
 
