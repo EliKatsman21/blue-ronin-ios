@@ -10,5 +10,9 @@
 	<!-- APNs. Xcode/Codemagic signing rewrites this to "production" for App Store and TestFlight builds. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- SOS alerts to emergency contacts break through Focus ("interruption-level": "time-sensitive"). The App ID has
+	     Time Sensitive Notifications enabled (Apple portal, 2026-12-05); the App Store profile must include it. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 </dict>
 </plist>

@@ -65,11 +65,27 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     private var riding = false
     private var updating = false
     private var lastBeat = Date.distantPast
+    private var rideStart = Date.distantPast
+    /// set when the 12-hour backstop ended a ride: renewals are ignored until the page ends the ride or resets
+    private var rideCapped = false
+    private var cleanedShares = false
     private var beatTimer: Timer?
     private var appStateObservers: [NSObjectProtocol] = []
     static let rideHeartbeatLimit: TimeInterval = 5 * 60
-    /// the largest file shareFile takes (base64 characters, about 30 MB of file)
-    static let shareMaxBase64 = 40 * 1024 * 1024
+    /// a backstop: no ride keeps background location longer than this, heartbeat or not (security review 2026-12-06)
+    static let rideMaxLength: TimeInterval = 12 * 60 * 60
+    /// the largest file shareFile takes: about 15 MB of file, as base64 (UTF-8 bytes)
+    static let shareMaxBase64 = 20 * 1024 * 1024
+    /// the only files the page can hand to the share sheet: MIME type (without parameters) -> the one extension allowed
+    static let shareTypes: [String: String] = [
+        "application/json": "json", "image/jpeg": "jpg", "image/png": "png",
+        "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/webm": "webm", "audio/ogg": "ogg"
+    ]
+
+    override public func load() {
+        BRNNativePlugin.removeShareFolders()
+        cleanedShares = true
+    }
 
     // MARK: - JS methods
 
@@ -117,6 +133,8 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     @objc func setRide(_ call: CAPPluginCall) {
         let on = call.getBool("on", false)
         DispatchQueue.main.async {
+            if !on { self.rideCapped = false }
+            if on && self.rideCapped { call.resolve(["on": false]); return } // a page that renews forever cannot undo the backstop
             if on { self.lastBeat = Date() }
             self.applyRide(on)
             call.resolve(["on": on])
@@ -132,6 +150,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
 
     /// No ride, no background updates, no pending request, no watch. Main thread.
     func resetAll() {
+        rideCapped = false
         applyRide(false)
         let err: [String: Any] = ["code": 2, "message": "reset"]
         for p in pending { p.call.reject("reset", "2", nil, err) }
@@ -143,6 +162,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
 
     /// Ride mode on or off: background updates only while on, and the heartbeat watch with it. Main thread.
     private func applyRide(_ on: Bool) {
+        if on && !riding { rideStart = Date() }
         riding = on
         let m = ensureManager()
         // Background updates need UIBackgroundModes "location" (Info.plist) and a fix started in the foreground.
@@ -163,6 +183,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     /// The page stopped renewing ride mode (closed, crashed, frozen): end it here. Only while the app is on screen
     /// (N1): in the background or locked, iOS may hold the page's timers, and that is not a dead page.
     private func checkBeat() {
+        if riding && Date().timeIntervalSince(rideStart) > BRNNativePlugin.rideMaxLength { rideCapped = true; applyRide(false); return }
         guard UIApplication.shared.applicationState == .active else { return }
         if riding && Date().timeIntervalSince(lastBeat) > BRNNativePlugin.rideHeartbeatLimit { applyRide(false) }
     }
@@ -204,14 +225,31 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         }
     }
 
-    /// An https page outside the app's web view (Safari, or the app that owns the link). Only https.
+    /// An https page outside the app's web view (Safari, or the app that owns the link): only while the app is on screen
+    /// (a tap on a notification), and only the pages the server's notifications link to (outsideAllowed).
     @objc func openOutside(_ call: CAPPluginCall) {
-        guard let s = call.getString("url"), let url = URL(string: s), url.scheme?.lowercased() == "https", url.host != nil else {
+        guard let s = call.getString("url"), let url = URL(string: s), BRNNativePlugin.outsideAllowed(url) else {
             call.reject("bad url"); return
         }
         DispatchQueue.main.async {
+            guard UIApplication.shared.applicationState == .active else { call.reject("not active"); return }
             UIApplication.shared.open(url)
             call.resolve()
+        }
+    }
+
+    /// https, no user info, no port; blueronin.app pages other than the app's own "/" (the live map), Google Maps,
+    /// Apple Maps: the pages the server's notifications link to. site/native.js openTapped applies the same list.
+    /// (No other navigation app: the site never names or links one, tests/unit/nav-inside.test.mjs.)
+    static func outsideAllowed(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.scheme?.lowercased() == "https",
+              c.user == nil, c.password == nil, c.port == nil, let host = c.host?.lowercased() else { return false }
+        let path = c.path
+        switch host {
+        case "blueronin.app": return !path.isEmpty && path != "/"
+        case "maps.google.com", "maps.apple.com": return true
+        case "www.google.com": return path.split(separator: "/", omittingEmptySubsequences: false).dropFirst().first == "maps"
+        default: return false
         }
     }
 
@@ -222,13 +260,18 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     /// sheet ("Save to Files", "Save Image", WhatsApp...). The folder is deleted when the sheet closes.
     /// Resolves { completed } (false = the rider closed the sheet without an action); rejects when nothing could be offered.
     @objc func shareFile(_ call: CAPPluginCall) {
-        guard let b64 = call.getString("data"), !b64.isEmpty, b64.count <= BRNNativePlugin.shareMaxBase64,
+        guard let b64 = call.getString("data"), !b64.isEmpty, b64.utf8.count <= BRNNativePlugin.shareMaxBase64,
               let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else {
             call.reject("bad file"); return
         }
+        let mime = (call.getString("mime") ?? "").split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
         let name = BRNNativePlugin.safeFileName(call.getString("name") ?? "")
+        guard let ext = BRNNativePlugin.shareTypes[mime], (name as NSString).pathExtension.lowercased() == ext else {
+            call.reject("type not allowed"); return
+        }
         let text = String((call.getString("text") ?? "").prefix(1000))
         DispatchQueue.main.async {
+            if !self.cleanedShares { BRNNativePlugin.removeShareFolders(); self.cleanedShares = true }
             guard var top = self.bridge?.viewController else { call.reject("no view"); return }
             while let p = top.presentedViewController, !p.isBeingDismissed { top = p }
             let fm = FileManager.default
@@ -236,7 +279,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
             do {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 let file = dir.appendingPathComponent(name, isDirectory: false)
-                try data.write(to: file, options: .atomic)
+                try data.write(to: file, options: [.atomic, .completeFileProtection])
                 var items: [Any] = [file]
                 if !text.isEmpty { items.append(text) }
                 let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
@@ -256,6 +299,15 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
                 try? fm.removeItem(at: dir)
                 call.reject("write failed")
             }
+        }
+    }
+
+    /// Folders a sheet left behind (the app was ended while a sheet was open): removed at load.
+    static func removeShareFolders() {
+        let fm = FileManager.default, tmp = fm.temporaryDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: tmp.path) else { return }
+        for n in names where n.count > 10 && n.prefix(10) == "brn-share-" {
+            try? fm.removeItem(at: tmp.appendingPathComponent(n, isDirectory: true))
         }
     }
 

@@ -106,6 +106,11 @@ final class BRNNavigationDelegate: BRNForwarder, WKNavigationDelegate {
     // but Capacitor goes on to load the offline screen, and a page that stays renews its ride within 60 s.
     // swiftlint:disable:next implicitly_unwrapped_optional
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // A load that was only cancelled (another one replaced it: NSURLErrorCancelled -999) or handed to the system
+        // (WebKitErrorDomain 102, "frame load interrupted": a link opened outside the app) leaves the page as it was:
+        // no reset, and nothing for Capacitor's error screen.
+        let e = error as NSError
+        if (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) || (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
         plugin?.resetAll()
         (inner as? WKNavigationDelegate)?.webView?(webView, didFailProvisionalNavigation: navigation, withError: error)
     }

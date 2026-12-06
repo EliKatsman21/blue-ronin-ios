@@ -107,6 +107,10 @@ test("H1: background location ends with ride mode: reset, heartbeat, new documen
   assert.match(fn(vc, "didCommit navigation: WKNavigation!) {"), /plugin\?\.resetAll\(\)/);
   assert.match(fn(vc, "didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {"), /plugin\?\.resetAll\(\)[\s\S]*didFailProvisionalNavigation: navigation, withError: error/);
   assert.doesNotMatch(vc, /func webView\(_ webView: WKWebView, didStartProvisionalNavigation/, "N2: not at the start of a load");
+  // a cancelled load (-999) or one handed to the system (WebKit 102) keeps the page: no reset, no error screen
+  const fail = fn(vc, "didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {");
+  assert.match(fail, /if \(e\.domain == NSURLErrorDomain && e\.code == NSURLErrorCancelled\) \|\| \(e\.domain == "WebKitErrorDomain" && e\.code == 102\) \{ return \}/);
+  assert.ok(fail.indexOf("{ return }") < fail.indexOf("plugin?.resetAll()"));
   assert.match(fn(vc, "func webViewWebContentProcessDidTerminate("), /plugin\?\.resetAll\(\)/);
   assert.match(vc, /webView\.navigationDelegate = proxy/);
 });
@@ -170,7 +174,14 @@ test("N1: missed ride renewals count only while the app is on screen; the count 
 test("shareFile: a safe name in a fresh temporary folder, bounded size, the folder removed, one answer", () => {
   const sw = read(APP + "BRNNativePlugin.swift");
   const i = sw.indexOf("@objc func shareFile("), share = sw.slice(i, sw.indexOf("static func safeFileName", i));
-  assert.match(share, /b64\.count <= BRNNativePlugin\.shareMaxBase64/);
+  assert.match(share, /b64\.utf8\.count <= BRNNativePlugin\.shareMaxBase64/);
+  assert.match(sw, /static let shareMaxBase64 = 20 \* 1024 \* 1024/, "about 15 MB of file");
+  assert.match(share, /guard let ext = BRNNativePlugin\.shareTypes\[mime\], \(name as NSString\)\.pathExtension\.lowercased\(\) == ext else \{\s*call\.reject/);
+  const types = sw.slice(sw.indexOf("static let shareTypes"), sw.indexOf("\n    ]", sw.indexOf("static let shareTypes")));
+  assert.deepEqual([...types.matchAll(/"([a-z0-9/-]+)": "([a-z0-9]+)"/g)].map(m => m[2]).sort(), ["jpg", "json", "m4a", "m4a", "ogg", "png", "webm"]);
+  assert.match(share, /options: \[\.atomic, \.completeFileProtection\]/);
+  assert.match(sw, /override public func load\(\) \{\s*BRNNativePlugin\.removeShareFolders\(\)/, "leftovers removed at load");
+  assert.match(sw, /static func removeShareFolders\(\)[\s\S]*?n\.prefix\(10\) == "brn-share-"/);
   assert.match(share, /BRNNativePlugin\.safeFileName\(/);
   assert.match(share, /temporaryDirectory\.appendingPathComponent\("brn-share-" \+ UUID\(\)\.uuidString/);
   assert.match(share, /completionWithItemsHandler = \{[\s\S]*?removeItem\(at: dir\)[\s\S]*?if answered \{ return \}/);
@@ -179,5 +190,28 @@ test("shareFile: a safe name in a fresh temporary folder, bounded size, the fold
   assert.match(safe, /split\(separator: "\/"\)\.last/); assert.match(safe, /while s\.first == "\."/); assert.match(safe, /prefix\(80\)/);
   assert.match(safe, /CharacterSet\(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_\."\)/);
   const out = sw.slice(sw.indexOf("@objc func openOutside("), sw.indexOf("// MARK: - Files"));
-  assert.match(out, /url\.scheme\?\.lowercased\(\) == "https"/, "openOutside: https only");
+  assert.match(out, /BRNNativePlugin\.outsideAllowed\(url\)/);
+  assert.match(out, /guard UIApplication\.shared\.applicationState == \.active else \{ call\.reject/, "only from a tap, with the app on screen");
+  const allowed = sw.slice(sw.indexOf("static func outsideAllowed"), sw.indexOf("// MARK: - Files"));
+  assert.match(allowed, /c\.scheme\?\.lowercased\(\) == "https",\s*c\.user == nil, c\.password == nil, c\.port == nil/);
+  assert.match(allowed, /case "blueronin\.app": return !path\.isEmpty && path != "\/"/);
+  assert.match(allowed, /case "maps\.google\.com", "maps\.apple\.com": return true/);
+  assert.match(allowed, /case "www\.google\.com": return path\.split\(separator: "\/", omittingEmptySubsequences: false\)\.dropFirst\(\)\.first == "maps"/);
+  assert.match(allowed, /default: return false/);
+});
+
+test("a 12-hour backstop on ride mode, counted from when the ride started, on screen or not", () => {
+  const sw = read(APP + "BRNNativePlugin.swift");
+  assert.match(sw, /static let rideMaxLength: TimeInterval = 12 \* 60 \* 60/);
+  assert.match(sw, /if on && !riding \{ rideStart = Date\(\) \}/, "a renewal does not move the start");
+  const beat = sw.slice(sw.indexOf("private func checkBeat()"));
+  assert.ok(beat.indexOf("rideMaxLength") < beat.indexOf("applicationState == .active"), "the backstop also runs in the background");
+  assert.match(beat, /rideMaxLength \{ rideCapped = true; applyRide\(false\); return \}/);
+  assert.match(sw, /if on && self\.rideCapped \{ call\.resolve\(\["on": false\]\); return \}/, "renewals cannot undo it");
+  assert.match(sw, /if !on \{ self\.rideCapped = false \}/); assert.match(sw, /func resetAll\(\) \{\s*rideCapped = false/, "a new ride after a stop or a reset works");
+});
+
+test("M-2: Time Sensitive notifications for SOS alerts", () => {
+  const ent = read(APP + "App.entitlements");
+  assert.match(ent, /<key>com\.apple\.developer\.usernotifications\.time-sensitive<\/key>\s*<true\/>/);
 });
