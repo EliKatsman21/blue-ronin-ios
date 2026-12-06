@@ -51,6 +51,8 @@
 	<string>Motion sensors are used for fall detection in ride mode.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>To save photos and ride summaries to your photo library.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Speech recognition turns what you say into a search for a place or an address.</string>
 
 	<!-- location: the ride keeps its position with the screen locked, only while ride mode is on (BRNNativePlugin
 	     setRide, with a heartbeat). No remote-notification mode: alert pushes do not need it (no silent pushes). -->

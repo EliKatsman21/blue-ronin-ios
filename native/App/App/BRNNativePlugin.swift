@@ -21,6 +21,11 @@ import Capacitor
 ///   setRide({ on })                                                 (renewed every 60 s by the page while riding)
 ///   reset()                                                         (no ride, no watches: the page calls it at start)
 ///   openSettings()                                                  (this app's page in Settings)
+///   openOutside({ url })                                            (an https page in Safari or its own app; a tapped
+///                                                                    SOS notification's live map, a maps link)
+///   shareFile({ name, data, mime, text }) -> { completed }          (a file from the page, base64, to the iOS share
+///                                                                    sheet: "Save to Files", Photos, WhatsApp...;
+///                                                                    completed = the rider finished an action)
 /// Position = { timestamp, coords: { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } },
 /// with null for what the phone does not know (speed and heading < 0, vertical accuracy < 0).
 /// Error codes follow the web: 1 permission denied, 2 position unavailable.
@@ -30,7 +35,10 @@ import Capacitor
 /// - the view controller calls resetAll() when the main frame starts loading another document and when the web
 ///   content process dies (BRNBridgeViewController);
 /// - heartbeat: while riding, the page renews setRide({on:true}) every 60 s; after rideHeartbeatLimit (5 min) without
-///   one, ride mode ends here by itself (background updates off).
+///   one, ride mode ends here by itself (background updates off). Missed renewals count only while the app is on screen
+///   (N1, security review 2026-12-06): iOS throttles or suspends a page's timers in the background, so a ride with the
+///   screen locked would otherwise lose its location exactly when it is needed. A page that went away in the
+///   background is covered by the two resets above.
 ///
 /// Fall detection stays in the web app (devicemotion) in 1.0: see ios/README.md "Fall detection".
 @objc(BRNNativePlugin)
@@ -45,7 +53,9 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         CAPPluginMethod(name: "clearWatch", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setRide", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reset", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openOutside", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shareFile", returnType: CAPPluginReturnPromise)
     ]
 
     // All state below is touched on the main thread only (the location manager delivers there).
@@ -56,7 +66,10 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
     private var updating = false
     private var lastBeat = Date.distantPast
     private var beatTimer: Timer?
+    private var appStateObservers: [NSObjectProtocol] = []
     static let rideHeartbeatLimit: TimeInterval = 5 * 60
+    /// the largest file shareFile takes (base64 characters, about 30 MB of file)
+    static let shareMaxBase64 = 40 * 1024 * 1024
 
     // MARK: - JS methods
 
@@ -139,6 +152,7 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         beatTimer?.invalidate()
         beatTimer = nil
         if on {
+            watchAppState()
             let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.checkBeat() }
             RunLoop.main.add(t, forMode: .common)
             beatTimer = t
@@ -146,9 +160,23 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
         refresh()
     }
 
-    /// The page stopped renewing ride mode (closed, crashed, frozen): end it here.
+    /// The page stopped renewing ride mode (closed, crashed, frozen): end it here. Only while the app is on screen
+    /// (N1): in the background or locked, iOS may hold the page's timers, and that is not a dead page.
     private func checkBeat() {
+        guard UIApplication.shared.applicationState == .active else { return }
         if riding && Date().timeIntervalSince(lastBeat) > BRNNativePlugin.rideHeartbeatLimit { applyRide(false) }
+    }
+
+    /// N1: the heartbeat count starts again when the app comes on screen and when it leaves, so time in the background
+    /// is never counted as missed renewals; the page gets a full rideHeartbeatLimit to beat after it wakes. Main thread.
+    private func watchAppState() {
+        guard appStateObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            appStateObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.lastBeat = Date()
+            })
+        }
     }
 
     // MARK: - Navigation (L1)
@@ -174,6 +202,73 @@ public class BRNNativePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDele
             }
             call.resolve()
         }
+    }
+
+    /// An https page outside the app's web view (Safari, or the app that owns the link). Only https.
+    @objc func openOutside(_ call: CAPPluginCall) {
+        guard let s = call.getString("url"), let url = URL(string: s), url.scheme?.lowercased() == "https", url.host != nil else {
+            call.reject("bad url"); return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url)
+            call.resolve()
+        }
+    }
+
+    // MARK: - Files (saving a backup or a photo)
+
+    /// WKWebView cancels <a download> with a blob: URL, so "save" in the web app would save nothing. The page sends the
+    /// file here (base64); it is written to a fresh temporary folder under a safe name and offered in the iOS share
+    /// sheet ("Save to Files", "Save Image", WhatsApp...). The folder is deleted when the sheet closes.
+    /// Resolves { completed } (false = the rider closed the sheet without an action); rejects when nothing could be offered.
+    @objc func shareFile(_ call: CAPPluginCall) {
+        guard let b64 = call.getString("data"), !b64.isEmpty, b64.count <= BRNNativePlugin.shareMaxBase64,
+              let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else {
+            call.reject("bad file"); return
+        }
+        let name = BRNNativePlugin.safeFileName(call.getString("name") ?? "")
+        let text = String((call.getString("text") ?? "").prefix(1000))
+        DispatchQueue.main.async {
+            guard var top = self.bridge?.viewController else { call.reject("no view"); return }
+            while let p = top.presentedViewController, !p.isBeingDismissed { top = p }
+            let fm = FileManager.default
+            let dir = fm.temporaryDirectory.appendingPathComponent("brn-share-" + UUID().uuidString, isDirectory: true)
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let file = dir.appendingPathComponent(name, isDirectory: false)
+                try data.write(to: file, options: .atomic)
+                var items: [Any] = [file]
+                if !text.isEmpty { items.append(text) }
+                let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                var answered = false
+                sheet.completionWithItemsHandler = { _, completed, _, _ in
+                    try? fm.removeItem(at: dir)
+                    if answered { return }
+                    answered = true
+                    call.resolve(["completed": completed])
+                }
+                if let pop = sheet.popoverPresentationController { // iPad (the app runs there in iPhone mode)
+                    pop.sourceView = top.view
+                    pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 1, width: 1, height: 1)
+                }
+                top.present(sheet, animated: true)
+            } catch {
+                try? fm.removeItem(at: dir)
+                call.reject("write failed")
+            }
+        }
+    }
+
+    /// The last path part only, Latin letters, digits, "-", "_" and "." (anything else becomes "-"), no leading dot,
+    /// at most 80 characters; "blue-ronin" when nothing is left. The page cannot write outside the temporary folder.
+    static func safeFileName(_ raw: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+        let last = raw.split(separator: "/").last.map(String.init) ?? ""
+        let dash: Unicode.Scalar = "-"
+        var s = String(String.UnicodeScalarView(last.unicodeScalars.map { allowed.contains($0) ? $0 : dash }))
+        while s.first == "." { s.removeFirst() }
+        s = String(s.prefix(80))
+        return s.isEmpty ? "blue-ronin" : s
     }
 
     // MARK: - Location manager

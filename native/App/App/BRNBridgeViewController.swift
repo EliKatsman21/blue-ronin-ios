@@ -7,9 +7,10 @@ import Capacitor
 /// - registers the app's own plugin (BRNNativePlugin: location, ride mode, the exact-origin navigation rule);
 /// - a thin UI delegate in front of Capacitor's: camera and microphone without a second web prompt only for the app's
 ///   page (https://blueronin.app/, main frame), motion for that origin's main frame; Hebrew alert buttons;
-/// - a thin navigation delegate in front of Capacitor's: when the main frame starts loading another document, or the
-///   web content process dies, the plugin's ride mode and watches are reset, so background location never outlives
-///   the page that asked for it (H1). Everything else is forwarded to Capacitor's delegates unchanged.
+/// - a thin navigation delegate in front of Capacitor's: when another document replaces the page in the main frame
+///   (didCommit), when a main-frame load fails before it commits, or when the web content process dies, the plugin's
+///   ride mode and watches are reset, so background location never outlives the page that asked for it (H1).
+///   Everything else is forwarded to Capacitor's delegates unchanged.
 class BRNBridgeViewController: CAPBridgeViewController {
     private var uiDelegateProxy: BRNUIDelegate?
     private var navDelegateProxy: BRNNavigationDelegate?
@@ -90,12 +91,23 @@ final class BRNNavigationDelegate: BRNForwarder, WKNavigationDelegate {
         super.init(inner: inner)
     }
 
-    // A new document in the main frame (a reload, another page, the offline screen). Same-document changes (#hash,
-    // history.pushState) do not start a provisional navigation, so a ride is not reset by them.
+    // A new document replaced the page in the main frame (a reload, another page, the offline screen): the page that
+    // asked for ride mode is gone (N2, security review 2026-12-06: at commit, not at the start of the load, so a load
+    // that never replaces the page, such as a download, does not end a ride the page still holds). Same-document
+    // changes (#hash, history.pushState) do not commit a new document, so a ride is not reset by them. Subframes never
+    // reach this delegate method.
     // swiftlint:disable:next implicitly_unwrapped_optional
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         plugin?.resetAll()
-        (inner as? WKNavigationDelegate)?.webView?(webView, didStartProvisionalNavigation: navigation)
+        (inner as? WKNavigationDelegate)?.webView?(webView, didCommit: navigation)
+    }
+
+    // A main-frame load that failed before it committed (no network, a refused host). Reset too: the page may stay,
+    // but Capacitor goes on to load the offline screen, and a page that stays renews its ride within 60 s.
+    // swiftlint:disable:next implicitly_unwrapped_optional
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        plugin?.resetAll()
+        (inner as? WKNavigationDelegate)?.webView?(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

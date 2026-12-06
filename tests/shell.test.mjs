@@ -51,7 +51,9 @@ test("Info.plist: Hebrew, encryption exempt, background modes, purpose strings",
   assert.equal(modes.replace(/\s+/g, ""), "<array><string>location</string></array>", "location only (M3: no silent-push mode)");
   assert.equal(plistKey(plist, "NSLocationAlwaysAndWhenInUseUsageDescription"), null, "never Always");
   const he = read(APP + "he.lproj/InfoPlist.strings");
-  for (const k of ["NSLocationWhenInUseUsageDescription", "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSMotionUsageDescription", "NSPhotoLibraryAddUsageDescription"]) {
+  /* NSSpeechRecognitionUsageDescription: the web app's voice search uses webkitSpeechRecognition, which WKWebView runs
+     on iOS speech recognition; without the purpose string iOS ends the app the moment the rider taps the microphone */
+  for (const k of ["NSLocationWhenInUseUsageDescription", "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSMotionUsageDescription", "NSPhotoLibraryAddUsageDescription", "NSSpeechRecognitionUsageDescription"]) {
     assert.ok(plistKey(plist, k), `${k} in Info.plist`);
     assert.match(he, new RegExp(`"${k}" = "[^"]*[\\u0590-\\u05FF][^"]*";`), `${k} in Hebrew`);
   }
@@ -83,7 +85,9 @@ test("Xcode project: bundle ID, team, iPhone only, iOS 16, entitlements, Hebrew 
 test("Swift: the plugin's JS name and methods are the ones site/native.js calls", () => {
   const sw = read(APP + "BRNNativePlugin.swift");
   assert.match(sw, /jsName = "BRNNative"/);
-  for (const m of ["getCurrentPosition", "watchPosition", "clearWatch", "setRide", "reset", "locationState", "openSettings"]) assert.match(sw, new RegExp(`name: "${m}"`), m);
+  for (const m of ["getCurrentPosition", "watchPosition", "clearWatch", "setRide", "reset", "locationState", "openSettings", "openOutside", "shareFile"]) {
+    assert.match(sw, new RegExp(`name: "${m}"`), m); assert.match(sw, new RegExp(`@objc func ${m}\\(_ call: CAPPluginCall\\)`), m + " is implemented");
+  }
   assert.match(sw, /name: "watchPosition", returnType: CAPPluginReturnCallback/);
   assert.doesNotMatch(sw, /requestAlwaysAuthorization/, "When In Use only");
 });
@@ -99,7 +103,10 @@ test("H1: background location ends with ride mode: reset, heartbeat, new documen
   assert.match(sw, /static let rideHeartbeatLimit: TimeInterval = 5 \* 60/);
   assert.match(fn(sw, "private func checkBeat()"), /riding && Date\(\)\.timeIntervalSince\(lastBeat\) > BRNNativePlugin\.rideHeartbeatLimit \{ applyRide\(false\) \}/);
   assert.match(fn(sw, "@objc func setRide("), /if on \{ self\.lastBeat = Date\(\) \}/);
-  assert.match(fn(vc, "didStartProvisionalNavigation navigation: WKNavigation!) {"), /plugin\?\.resetAll\(\)/);
+  // N2: a new document resets at commit; a main-frame load that fails before committing resets too
+  assert.match(fn(vc, "didCommit navigation: WKNavigation!) {"), /plugin\?\.resetAll\(\)/);
+  assert.match(fn(vc, "didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {"), /plugin\?\.resetAll\(\)[\s\S]*didFailProvisionalNavigation: navigation, withError: error/);
+  assert.doesNotMatch(vc, /func webView\(_ webView: WKWebView, didStartProvisionalNavigation/, "N2: not at the start of a load");
   assert.match(fn(vc, "func webViewWebContentProcessDidTerminate("), /plugin\?\.resetAll\(\)/);
   assert.match(vc, /webView\.navigationDelegate = proxy/);
 });
@@ -147,4 +154,30 @@ test("no secrets and no signing files in the shell", () => {
     assert.doesNotMatch(t, /-----BEGIN (EC |RSA )?PRIVATE KEY-----/, relative(DIR, f));
   }
   assert.ok(existsSync(join(DIR, "codemagic.yaml")));
+});
+
+test("N1: missed ride renewals count only while the app is on screen; the count restarts on active and background", () => {
+  const sw = read(APP + "BRNNativePlugin.swift");
+  const fn = sig => { const i = sw.indexOf(sig); assert.ok(i >= 0, sig); return sw.slice(i, sw.indexOf("\n    }\n", i)); };
+  const beat = fn("private func checkBeat()");
+  assert.match(beat, /^[^]*guard UIApplication\.shared\.applicationState == \.active else \{ return \}[^]*applyRide\(false\)/, "the state check comes before the cut");
+  const watch = fn("private func watchAppState()");
+  assert.match(watch, /UIApplication\.didBecomeActiveNotification/); assert.match(watch, /UIApplication\.didEnterBackgroundNotification/);
+  assert.match(watch, /self\?\.lastBeat = Date\(\)/); assert.match(watch, /guard appStateObservers\.isEmpty/, "observed once");
+  assert.match(fn("private func applyRide(_ on: Bool)"), /if on \{\s*watchAppState\(\)/);
+});
+
+test("shareFile: a safe name in a fresh temporary folder, bounded size, the folder removed, one answer", () => {
+  const sw = read(APP + "BRNNativePlugin.swift");
+  const i = sw.indexOf("@objc func shareFile("), share = sw.slice(i, sw.indexOf("static func safeFileName", i));
+  assert.match(share, /b64\.count <= BRNNativePlugin\.shareMaxBase64/);
+  assert.match(share, /BRNNativePlugin\.safeFileName\(/);
+  assert.match(share, /temporaryDirectory\.appendingPathComponent\("brn-share-" \+ UUID\(\)\.uuidString/);
+  assert.match(share, /completionWithItemsHandler = \{[\s\S]*?removeItem\(at: dir\)[\s\S]*?if answered \{ return \}/);
+  assert.match(share, /popoverPresentationController/, "iPad: a source view, or UIKit throws");
+  const safe = sw.slice(sw.indexOf("static func safeFileName"));
+  assert.match(safe, /split\(separator: "\/"\)\.last/); assert.match(safe, /while s\.first == "\."/); assert.match(safe, /prefix\(80\)/);
+  assert.match(safe, /CharacterSet\(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_\."\)/);
+  const out = sw.slice(sw.indexOf("@objc func openOutside("), sw.indexOf("// MARK: - Files"));
+  assert.match(out, /url\.scheme\?\.lowercased\(\) == "https"/, "openOutside: https only");
 });

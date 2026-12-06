@@ -5,3 +5,4 @@
 "NSMicrophoneUsageDescription" = "המיקרופון משמש להקלטות קוליות מהדרך ולדיווח קולי.";
 "NSMotionUsageDescription" = "חיישני התנועה משמשים לזיהוי נפילה במצב רכיבה.";
 "NSPhotoLibraryAddUsageDescription" = "כדי לשמור בתמונות שלך את התמונות והסיכומים מהרכיבה.";
+"NSSpeechRecognitionUsageDescription" = "זיהוי הדיבור הופך את מה שאומרים לחיפוש של מקום או כתובת.";
